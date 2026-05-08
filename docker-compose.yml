@@ -1,0 +1,133 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: makaanx-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: makaanx_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backend-node/migrations/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - makaanx
+
+  # MongoDB Database
+  mongodb:
+    image: mongo:7.0
+    container_name: makaanx-mongodb
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: password
+      MONGO_INITDB_DATABASE: makaanx
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test --quiet
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - makaanx
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: makaanx-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - redis_data:/data
+    networks:
+      - makaanx
+
+  # Node.js Express API
+  backend-api:
+    build:
+      context: ./backend-node
+      dockerfile: Dockerfile
+    container_name: makaanx-backend-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: 3000
+      NODE_ENV: development
+      JWT_SECRET: your_jwt_secret_key_here
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: postgres
+      DB_PASSWORD: password
+      DB_NAME: makaanx_db
+      MONGO_URI: mongodb://admin:password@mongodb:27017/makaanx?authSource=admin
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      AI_SERVICE_URL: http://ai-service:8000
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./backend-node:/app
+      - /app/node_modules
+    networks:
+      - makaanx
+    command: npm start
+
+  # Python FastAPI AI Service
+  ai-service:
+    build:
+      context: ./ai-service-python
+      dockerfile: Dockerfile
+    container_name: makaanx-ai-service
+    depends_on:
+      - mongodb
+      - redis
+    environment:
+      FASTAPI_ENV: development
+      API_PORT: 8000
+      DEBUG: "True"
+      MONGODB_URI: mongodb://admin:password@mongodb:27017/makaanx?authSource=admin
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./ai-service-python:/app
+    networks:
+      - makaanx
+    command: uvicorn main:app --reload --host 0.0.0.0 --port 8000
+
+volumes:
+  postgres_data:
+  mongodb_data:
+  redis_data:
+
+networks:
+  makaanx:
+    driver: bridge
+
+# Usage:
+# docker-compose up                # Start all services
+# docker-compose down              # Stop all services
+# docker-compose ps                # Show running services
+# docker-compose logs -f           # View logs
+# docker-compose logs api          # View specific service logs

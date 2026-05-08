@@ -1,0 +1,496 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============= ENUMS =============
+enum UserRole {
+  TENANT
+  LANDLORD
+  ADMIN
+}
+
+enum VerificationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+}
+
+enum VerificationType {
+  CNIC
+  SELFIE
+  FACE_MATCH
+}
+
+enum PropertyType {
+  APARTMENT
+  HOUSE
+  STUDIO
+  SHARED_ROOM
+  OTHER
+}
+
+enum BookingStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum MessageType {
+  TEXT
+  IMAGE
+  FILE
+  LOCATION
+}
+
+enum NotificationType {
+  BOOKING_REQUEST
+  BOOKING_APPROVED
+  BOOKING_REJECTED
+  PROFILE_UPDATE
+  VERIFICATION_APPROVED
+  VERIFICATION_REJECTED
+  NEW_MESSAGE
+  PAYMENT_RECEIVED
+  SYSTEM_ALERT
+}
+
+// ============= CORE USER MODELS =============
+
+// Users table - authentication
+model User {
+  id                    String                   @id @default(cuid())
+  email                 String                   @unique
+  username              String                   @unique
+  passwordHash          String
+  role                  UserRole                 @default(TENANT)
+  
+  // Profile info
+  firstName             String?
+  lastName              String?
+  phoneNumber           String?                  @unique
+  profileImage          String?
+  
+  // Verification
+  emailVerified         Boolean                  @default(false)
+  phoneVerified         Boolean                  @default(false)
+  trustScore            Float                    @default(0)
+  
+  // Account status
+  isActive              Boolean                  @default(true)
+  isSuspended           Boolean                  @default(false)
+  loginAttempts         Int                      @default(0)
+  lockedUntil           DateTime?
+  
+  // Relations
+  profile               UserProfile?
+  verifications         VerificationDocument[]
+  properties            Property[]
+  bookings              Booking[]
+  messages              Message[]
+  notifications         Notification[]
+  sessions              Session[]
+  auditLogs             AuditLog[]
+  chatHistory           AIChatHistory[]
+  savedProperties       SavedProperty[]
+  
+  // Timestamps
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+  deletedAt             DateTime?                // Soft delete
+
+  @@index([email])
+  @@index([role])
+  @@index([isActive])
+  @@index([deletedAt])
+}
+
+// User profile - extended info
+model UserProfile {
+  id                    String                   @id @default(cuid())
+  userId                String                   @unique
+  user                  User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Bio and preferences
+  bio                   String?
+  preferredLanguage     String                   @default("en")
+  timezone              String?
+  
+  // Address
+  addressLine1          String?
+  addressLine2          String?
+  city                  String?
+  province              String?
+  postalCode            String?
+  country               String?                  @default("Pakistan")
+  latitude              Float?
+  longitude             Float?
+  
+  // Social
+  googleConnected       Boolean                  @default(false)
+  googleId              String?
+  
+  // Preferences
+  marketingEmails       Boolean                  @default(true)
+  notificationsSMS      Boolean                  @default(true)
+  notificationsEmail    Boolean                  @default(true)
+  
+  // Landlord specific
+  businessName          String?
+  taxId                 String?
+  bankAccountVerified   Boolean                  @default(false)
+  
+  // Timestamps
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+
+  @@index([userId])
+}
+
+// Role-based access control
+model Role {
+  id                    String                   @id @default(cuid())
+  name                  UserRole                 @unique
+  permissions           String[]                 @default([])
+  description           String?
+  
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+}
+
+// ============= VERIFICATION & SECURITY =============
+
+// Document verification
+model VerificationDocument {
+  id                    String                   @id @default(cuid())
+  userId                String
+  user                  User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  type                  VerificationType
+  status                VerificationStatus       @default(PENDING)
+  
+  // Document data
+  documentNumber        String?
+  documentImage1        String?                  // Front
+  documentImage2        String?                  // Back
+  selfieImage           String?
+  
+  // Extracted data
+  extractedData         Json?                    // OCR extracted info
+  faceMatchScore        Float?
+  
+  // Verification details
+  verifiedBy            String?                  // Admin who verified
+  verificationNotes     String?
+  expiryDate            DateTime?
+  
+  // Flags
+  isFraudulent          Boolean                  @default(false)
+  fraudReason           String?
+  
+  // Timestamps
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+  submittedAt           DateTime?
+  approvedAt            DateTime?
+
+  @@index([userId])
+  @@index([status])
+  @@index([type])
+}
+
+// Session management
+model Session {
+  id                    String                   @id @default(cuid())
+  userId                String
+  user                  User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  token                 String                   @unique
+  refreshToken          String?
+  deviceInfo            Json?                    // Device type, OS, browser
+  ipAddress             String?
+  userAgent             String?
+  
+  isActive              Boolean                  @default(true)
+  expiresAt             DateTime
+  
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+
+  @@index([userId])
+  @@index([token])
+}
+
+// Audit logs
+model AuditLog {
+  id                    String                   @id @default(cuid())
+  userId                String?
+  user                  User?                    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  
+  action                String                   // e.g., "USER_CREATED", "PROFILE_UPDATED"
+  resource              String                   // e.g., "User", "Property"
+  resourceId            String?
+  
+  oldValues             Json?                    // Previous values
+  newValues             Json?                    // New values
+  ipAddress             String?
+  userAgent             String?
+  
+  createdAt             DateTime                 @default(now())
+
+  @@index([userId])
+  @@index([action])
+  @@index([resourceId])
+  @@index([createdAt])
+}
+
+// ============= PROPERTY MODELS =============
+
+// Properties/Listings
+model Property {
+  id                    String                   @id @default(cuid())
+  landlordId            String
+  landlord              User                     @relation(fields: [landlordId], references: [id], onDelete: Cascade)
+  
+  // Basic info
+  title                 String
+  description           String?
+  type                  PropertyType
+  
+  // Location
+  addressLine1          String
+  addressLine2          String?
+  city                  String
+  province              String
+  postalCode            String
+  latitude              Float
+  longitude             Float
+  
+  // Property details
+  bedrooms              Int
+  bathrooms             Float
+  totalArea             Float                    // in sq ft
+  furnished             Boolean                  @default(true)
+  
+  // Pricing
+  monthlyRent           Float
+  depositAmount         Float
+  securityDeposit       Float?
+  
+  // Images
+  images                String[]                 @default([])
+  videoUrl              String?
+  
+  // Availability
+  isAvailable           Boolean                  @default(true)
+  availableFrom         DateTime?
+  bookings              Booking[]
+  
+  // Features/Amenities
+  amenities             String[]                 @default([])
+  utilities             String[]                 @default([])
+  
+  // Status
+  isActive              Boolean                  @default(true)
+  isFeatured            Boolean                  @default(false)
+  viewCount             Int                      @default(0)
+  
+  // Relations
+  savedBy               SavedProperty[]
+  
+  // Timestamps
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+  deletedAt             DateTime?
+
+  @@index([landlordId])
+  @@index([city])
+  @@index([isAvailable])
+  @@index([isActive])
+}
+
+// Saved/Favorite properties
+model SavedProperty {
+  id                    String                   @id @default(cuid())
+  userId                String
+  user                  User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  propertyId            String
+  property              Property                 @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  
+  createdAt             DateTime                 @default(now())
+
+  @@unique([userId, propertyId])
+  @@index([userId])
+}
+
+// ============= BOOKING & RENTAL =============
+
+// Bookings/Rental requests
+model Booking {
+  id                    String                   @id @default(cuid())
+  propertyId            String
+  property              Property                 @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  tenantId              String
+  tenant                User                     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  // Booking details
+  status                BookingStatus            @default(PENDING)
+  checkInDate           DateTime
+  checkOutDate          DateTime?
+  
+  // Agreement
+  agreementUrl          String?
+  agreementSignedAt     DateTime?
+  
+  // Payment
+  totalAmount           Float
+  depositPaid           Boolean                  @default(false)
+  paymentMethod         String?
+  
+  // Reason for rejection (if applicable)
+  rejectionReason       String?
+  
+  // Timestamps
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+  approvedAt            DateTime?
+  rejectedAt            DateTime?
+
+  @@index([propertyId])
+  @@index([tenantId])
+  @@index([status])
+}
+
+// Payment tracking
+model Payment {
+  id                    String                   @id @default(cuid())
+  bookingId             String
+  
+  amount                Float
+  paymentMethod         String
+  transactionId         String?
+  status                String                   @default("PENDING") // PENDING, COMPLETED, FAILED
+  
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+}
+
+// ============= MESSAGING & NOTIFICATIONS =============
+
+// Messages (chat between users)
+model Message {
+  id                    String                   @id @default(cuid())
+  senderId              String
+  sender                User                     @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  
+  recipientId           String
+  
+  type                  MessageType              @default(TEXT)
+  content               String
+  mediaUrl              String?
+  
+  isRead                Boolean                  @default(false)
+  readAt                DateTime?
+
+  
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+
+  @@index([senderId])
+  @@index([recipientId])
+  @@index([createdAt])
+}
+
+// Notifications
+model Notification {
+  id                    String                   @id @default(cuid())
+  userId                String
+  user                  User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  type                  NotificationType
+  title                 String
+  message               String
+  relatedData           Json?                    // e.g., bookingId, propertyId
+  
+  isRead                Boolean                  @default(false)
+  readAt                DateTime?
+  
+  createdAt             DateTime                 @default(now())
+
+  @@index([userId])
+  @@index([isRead])
+  @@index([createdAt])
+}
+
+// ============= AI CHAT =============
+
+// AI Chat history
+model AIChatHistory {
+  id                    String                   @id @default(cuid())
+  userId                String
+  user                  User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  userMessage           String
+  aiResponse            String
+  
+  context               Json?                    // User context at time of chat
+  userRole              UserRole
+  
+  feedbackRating        Int?                     // 1-5 rating
+  feedbackText          String?
+  
+  createdAt             DateTime                 @default(now())
+
+  @@index([userId])
+  @@index([userRole])
+  @@index([createdAt])
+}
+
+// ============= ADMIN MODERATION =============
+
+// Reports (fraud, abuse, etc.)
+model Report {
+  id                    String                   @id @default(cuid())
+  reporterId            String
+  reporter              User                     @relation("ReportedBy", fields: [reporterId], references: [id])
+  
+  reportedUserId        String?
+  reportedPropertyId    String?
+  
+  reason                String
+  description           String
+  evidence              String[]                 @default([])
+  
+  status                String                   @default("OPEN") // OPEN, INVESTIGATING, RESOLVED, DISMISSED
+  resolution            String?
+  
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+  resolvedAt            DateTime?
+
+  @@index([reporterId])
+  @@index([reportedUserId])
+  @@index([status])
+}
+
+// ============= SYSTEM =============
+
+// System settings
+model SystemSettings {
+  id                    String                   @id @default(cuid())
+  key                   String                   @unique
+  value                 Json
+  
+  updatedAt             DateTime                 @updatedAt
+}
